@@ -36,15 +36,6 @@ npm run build
 npm run preview
 ```
 
-## Featured Projects
-
-| Project | Links |
-|---------|-------|
-| Relay — Network Simulation Lab | [Live Demo](https://relayconnects.vercel.app/) · [GitHub](https://github.com/Nasibyun/Relay) |
-| MyRedis — In-Memory Database | [GitHub](https://github.com/Nasibyun/myRedis) |
-| Semantic Code Clone Detection | [GitHub](https://github.com/Nasibyun/semantic-clone-detection) |
-| E-Commerce Database Engine | [GitHub](https://github.com/Nasibyun/E-commerce-Database-Engine) |
-
 ## Connect With Me
 
 - **Portfolio:** https://nasibyun.vercel.app/
