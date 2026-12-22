@@ -1,99 +1,168 @@
-// All cues are built locally. Only a user gesture can unlock audio in some browsers.
-let context,output;
-export function soundPreference(){
-  try {return localStorage.getItem('nasib-audio')!=='off'}catch{return true}
+// Short stereo samples synthesized once per cue. No downloads or audio assets.
+const rate = 24000;
+const seconds = { tap: .10, slide: .29, flip: .59, back: .53, burst: .91, intro: 1.24 };
+const cache = new Map();
+let context, output, active, pending = 0;
+
+export function soundPreference() {
+  try { return localStorage.getItem('nasib-audio') !== 'off'; }
+  catch { return true; }
 }
-let enabled=soundPreference();
-function boot(){
-  if(!enabled)return false;
+let enabled = soundPreference();
+
+function render(kind) {
+  const length = Math.ceil(seconds[kind] * rate);
+  const buffer = context.createBuffer(2, length, rate);
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+  const tau = 2 * Math.PI;
+
+  // Decaying resonances, with a little extra tension at the instant of impact.
+  function body(at, hz, level, decay, attack = .002, bend = 0, pan = 0) {
+    const start = Math.round(at * rate);
+    const end = Math.min(length, start + Math.ceil(7 * decay * rate));
+    for (let i = start; i < end; i++) {
+      const t = (i - start) / rate;
+      const phase = hz * t + bend * .014 * (1 - Math.exp(-t / .014));
+      const amp = level * Math.min(1, t / attack) * Math.exp(-t / decay);
+      const v = amp * Math.sin(tau * phase);
+      left[i] += v * (1 - pan);
+      right[i] += v * (1 + pan);
+    }
+  }
+
+  // Sweep a band of filtered noise across the stereo field like brushed fabric.
+  function brush(at, duration, crest, level, direction, brightness = 1) {
+    const start = Math.round(at * rate), n = Math.round(duration * rate);
+    let low = 0, high = 0;
+    for (let j = 0; j < n && start + j < length; j++) {
+      const u = j / n;
+      const env = u < crest ? u / crest : (1 - u) / (1 - crest);
+      const noise = Math.random() * 2 - 1;
+      high += (.12 + .32 * env) * brightness * (noise - high);
+      low += .055 * brightness * (high - low);
+      const pan = direction * (u - .5);
+      const v = level * env * env * (high - low);
+      left[start + j] += v * (1 - pan);
+      right[start + j] += v * (1 + pan);
+    }
+  }
+
+  function click(at, strength) {
+    body(at, 322, .19 * strength, .014, .001, 64);
+    body(at, 739, .082 * strength, .009, .001, 20);
+    body(at + .009, 495, .074 * strength, .012);
+    brush(at, .026, .09, .115 * strength, 0, 1.5);
+  }
+
+  if (kind === 'tap') {
+    click(0, .82);
+  } else if (kind === 'slide') {
+    brush(0, .23, .34, .115, .7);
+    click(.164, .46);
+  } else if (kind === 'flip' || kind === 'back') {
+    const forward = kind === 'flip';
+    const land = forward ? .24 : .19;
+    click(0, .48);
+    brush(.008, land + .11, .48, .18, forward ? 1 : -1, .85);
+    brush(.074, land, .53, .105, forward ? .6 : -.6, .58);
+    body(land, forward ? 147 : 110, .25, .056, .004, 49);
+    body(land, forward ? 294 : 220, .086, .041, .003, 15);
+    click(land + .006, .69);
+  } else {
+    // The opening lands with the lettering. The burst lands as the foil spreads.
+    const intro = kind === 'intro';
+    const hit = intro ? .5 : .11;
+    brush(0, hit + .27, hit / (hit + .27), .22, .9, .74);
+    brush(hit, .42, .18, .125, -.85, .5);
+    body(hit, 73.42, .34, .103, .006, 88);
+    body(hit, 146.83, .16, .074, .005, 43);
+    click(hit, .61);
+    // A soft D add9 chord blooms together and fades into the tail.
+    body(hit + .004, 220, .093, .154, .018, 0, -.24);
+    body(hit + .006, 329.63, .068, .146, .025, 0, .31);
+    body(hit + .008, 369.99, .048, .122, .028, 0, -.19);
+    body(hit + .016, 440.8, .031, .118, .036, 0, .38);
+  }
+
+  // Fade the last few milliseconds to avoid clicks on short buffers.
+  for (let i = 0; i < length; i++) {
+    const gain = Math.min(1, (length - 1 - i) / (rate * .024));
+    left[i] *= gain;
+    right[i] *= gain;
+  }
+  return buffer;
+}
+
+function boot() {
+  if (!enabled) return false;
   try {
-    if(!context){
-      const Engine=window.AudioContext||window.webkitAudioContext;
-      if(!Engine)return false;
-      context=new Engine();
-      output=context.createGain();
-      output.gain.value=.46;
+    if (!context) {
+      const Engine = window.AudioContext || window.webkitAudioContext;
+      if (!Engine) return false;
+      context = new Engine();
+      output = context.createGain();
+      output.gain.value = .58;
       output.connect(context.destination);
     }
-    if(context.state!=='running')context.resume().catch(()=>{});
     return true;
-  }catch{return false}
+  } catch { return false; }
 }
-function tone(start,freq,end,hz,volume,type='sine',attack=.005){
-  const osc=context.createOscillator(), gain=context.createGain();
-  osc.type=type;
-  osc.frequency.setValueAtTime(freq,start);
-  osc.frequency.exponentialRampToValueAtTime(hz,start+end);
-  gain.gain.setValueAtTime(.00001,start);
-  gain.gain.exponentialRampToValueAtTime(volume,start+attack);
-  gain.gain.exponentialRampToValueAtTime(.00001,start+end);
-  osc.connect(gain).connect(output);
-  osc.start(start);osc.stop(start+end+.01);
+
+function fadeOut() {
+  if (!active) return;
+  const now = context.currentTime;
+  active.gain.gain.setTargetAtTime(0, now, .004);
+  active.source.stop(now + .024);
+  active = null;
 }
-function air(start,duration,lo,hi,vol,peak){
-  const buffer=context.createBuffer(1,Math.ceil(context.sampleRate*duration),context.sampleRate);
-  const samples=buffer.getChannelData(0);
-  for(let i=0;i<samples.length;i++)samples[i]=Math.random()*2-1;
-  const node=context.createBufferSource(),filter=context.createBiquadFilter(),gain=context.createGain();
-  node.buffer=buffer;
-  filter.type='bandpass';filter.Q.value=1.3;
-  filter.frequency.setValueAtTime(lo,start);filter.frequency.exponentialRampToValueAtTime(hi,start+duration);
-  gain.gain.setValueAtTime(0,start);gain.gain.linearRampToValueAtTime(vol,start+peak);
-  gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
-  node.connect(filter).connect(gain).connect(output);node.start(start);
+
+function play(kind) {
+  if (!cache.has(kind)) cache.set(kind, render(kind));
+  const source = context.createBufferSource();
+  const gain = context.createGain();
+  source.buffer = cache.get(kind);
+  source.connect(gain).connect(output);
+  // Crossfade repeated interactions instead of stacking their peaks.
+  fadeOut();
+  active = {source, gain};
+  source.onended = () => {
+    if (active?.source === source) active = null;
+    source.disconnect();
+    gain.disconnect();
+  };
+  source.start();
 }
-function play(kind){
-  const t=context.currentTime+.006;
-  if(kind==='tap'){
-    tone(t,1000,.06,340,.115,'triangle',.002);
-    air(t,.042,4200,1100,.14,.001);
-  }else if(kind==='burst'){
-    air(t,.35,600,6500,.2,.065);
-    tone(t+.06,164,.32,48,.31);
-    air(t+.12,.62,4400,240,.16,.08);
-    [1174,1568,2349].forEach((f,i)=>tone(t+.086+i*.048,f,.43,f*.991,.046));
-  }else if(kind==='slide'){
-    air(t,.31,500,3400,.11,.07);
-    tone(t+.085,270,.16,85,.16);
-    tone(t+.095,730,.1,710,.042);
-  }else{
-    const up=kind!=='back',intro=kind==='intro';
-    const snap=t+(intro?.50:.18);
-    air(t,intro?.79:.46,up?290:3200,up?5200:290,.21,snap-t);
-    tone(t,up?80:490,snap-t+.14,up?720:70,.08,'sine',(snap-t)*.75);
-    tone(snap,184,.40,46,.44);
-    air(snap,.07,6400,910,.37,.002);
-    tone(snap+.024,1320,.067,185,.13,'triangle',.002);
-    (up?[392,587.33,783.99]:[587.33,392,293.66]).forEach((f,i)=>{
-      tone(snap+.027+i*.052,f,.53+i*.084,f*.997,.095-i*.018);
-      tone(snap+.084+i*.052,f*2,.52,f*2,.018);
-    });
+
+export function cue(kind = 'tap') {
+  if (!boot()) return;
+  const id = ++pending;
+  if (context.state === 'running') return play(kind);
+  const start = performance.now();
+  context.resume().then(() => {
+    // Drop delayed autoplay requests when the visitor unlocks audio later.
+    if (enabled && id === pending && performance.now() - start < 180) play(kind);
+  }).catch(() => {});
+}
+
+export function setSound(on) {
+  enabled = on;
+  try { localStorage.setItem('nasib-audio', on ? 'on' : 'off'); } catch { /* optional */ }
+  if (on) cue('tap');
+  else { pending++; fadeOut(); }
+}
+
+export function installAudio() {
+  if (document.body.dataset.page === 'index' && document.visibilityState === 'visible') cue('intro');
+  function unlock() {
+    if (boot() && context.state !== 'running') context.resume().catch(() => {});
   }
+  document.addEventListener('pointerdown', unlock, {passive: true});
+  document.addEventListener('keydown', unlock);
+  document.addEventListener('click', e => {
+    const button = e.target.closest('a,button');
+    if (button && !button.closest('[data-cue]')) cue();
+  }, true);
+  window.addEventListener('pagehide', () => { pending++; fadeOut(); });
+  window.addEventListener('pageshow', () => { enabled = soundPreference(); });
 }
-export function cue(kind='tap'){
-  if(!boot())return;
-  if(context.state==='running')play(kind);
-  else {
-    const start=performance.now();
-    context.resume().then(()=>{
-      if(enabled && performance.now()-start<240)play(kind);
-    }).catch(()=>{});
-  }
-}
-export function setSound(on){
-  enabled=on;
-  try{localStorage.setItem('nasib-audio',on?'on':'off')}catch{ /* optional */ }
-  if(output)output.gain.setTargetAtTime(on?.46:0,context.currentTime,.006);
-  if(on)cue('flip');
-}
-export function installAudio(){
-  // Never queue an autoplay-blocked opening sound over a later interaction.
-  if(document.body.dataset.page==='index'&&enabled&&document.visibilityState==='visible')cue('intro');
-  document.addEventListener('pointerdown',boot,{passive:true});
-  document.addEventListener('keydown',boot);
-  document.addEventListener('click',e=>{
-    const button=e.target.closest('a,button');
-    if(button&&!button.closest('[data-cue]'))cue();
-  },true);
-  window.addEventListener('pageshow',()=>{enabled=soundPreference();if(output)output.gain.value=enabled?.46:0});
-}
+
