@@ -39,7 +39,7 @@ function BinaryGame(){
     <div className="frame">
       <div className="practice-copy" data-reveal>
         <span className="handwritten">My LeetCode habit</span>
-        <h2>500+ problems<br/> <em>solved.</em></h2>
+        <h2>700+ problems<br/> <em>solved.</em></h2>
         <p>One idea I keep coming back to is binary search. Every guess can cut the possibilities in half.</p>
         <p>Try it here. I’ve hidden a number from 1 to 15. Can you find it in four guesses?</p>
         <div className="inline">
